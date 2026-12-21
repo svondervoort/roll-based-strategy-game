@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { type Dispatch, type SetStateAction, useMemo, useState } from "react";
 
+import { AttackOverlay } from "./components/AttackOverlay";
 import { CardsList } from "./components/CardsList";
 import { GameControls } from "./components/GameControls";
 import { LogList } from "./components/LogList";
 import { Player } from "./components/Player";
 
-import { randomInt } from "./helpers/Helpers";
+import { getRivals, randomInt, randomSubset } from "./helpers/Helpers";
 
+import type { AttackChoiceType } from "./types/AttackChoiceType";
 import { CardKind, type CardType } from "./types/CardType";
 import type { LogType } from "./types/LogType";
 import { PlayerKind, type PlayerType } from "./types/PlayerType";
@@ -18,6 +20,8 @@ import { PlayerKind, type PlayerType } from "./types/PlayerType";
 export enum GamePhase {
   Planning = "planning",
   Picking = "picking",
+  Revealing = "revealing",
+  Drawing = "drawing",
   AiAction = "aiAction",
   PlayerAction = "playerAction",
 }
@@ -70,6 +74,13 @@ const cardDefaults: Omit<CardType, "id"> = {
 
 const cardsMaxAmount = 6;
 
+const aiChoiceDelay = 1500; // Time (ms) before the AI shows its chosen target
+const resolveDelay = 1000; // Time (ms) between choosing a target and resolving the attack
+const revealDuration = 1200; // Time (ms) to flip all stack cards before the slot machine starts
+const spinMinStep = 60; // Fastest step (ms) of the slot machine
+const spinMaxStep = 450; // Slowest (last) step (ms) of the slot machine
+const landingPause = 1000; // Time (ms) between the slot machine landing and opening the overlay
+
 function App() {
   /********************************************************************************************************************************
    * 🗄️ Dynamic data and states
@@ -116,8 +127,18 @@ function App() {
     generatePlayerCards(),
   );
   const [logItems, setLogItems] = useState<LogType[]>([]);
+  const [attackChoice, setAttackChoice] = useState<AttackChoiceType | null>(null);
 
   const userPlayer = players.find((p) => p.kind === PlayerKind.User);
+
+  // The user wins when they are still alive and every AI is dead
+  const userHasWon =
+    !!userPlayer &&
+    userPlayer.hp > 0 &&
+    players.every((p) => p.kind === PlayerKind.User || p.hp <= 0);
+
+  // Per player: who attacked them the most (derived from the log)
+  const rivals = useMemo(() => getRivals(logItems), [logItems]);
 
   /********************************************************************************************************************************
    * ▶️ Setup the Players (User and AI)
@@ -154,13 +175,12 @@ function App() {
   }
 
   /********************************************************************************************************************************
-   * ▶️ Generate a random collection of Player Cards
+   * ▶️ Generate a random collection of cards for a player (defaults to the user)
    *******************************************************************************************************************************/
 
-  function generatePlayerCards(): CardType[] {
-    const userPlayer: PlayerType | undefined = players.find(
-      (p) => p.kind === PlayerKind.User,
-    );
+  function generatePlayerCards(
+    player: PlayerType | undefined = players.find((p) => p.kind === PlayerKind.User),
+  ): CardType[] {
     const cards: CardType[] = [];
     const playerCardsCount = randomInt(1, cardsMaxAmount / 2);
     const remainingCardsCount = cardsMaxAmount - playerCardsCount;
@@ -168,12 +188,12 @@ function App() {
     for (let i = 0; i < playerCardsCount; i++) {
       cards.push(
         createCard({
-          icon: userPlayer?.icon,
-          name: userPlayer?.name,
-          color: userPlayer?.color,
+          icon: player?.icon,
+          name: player?.name,
+          color: player?.color,
           type: CardKind.Color,
           owner: Owner.Player,
-          playerId: userPlayer?.id,
+          playerId: player?.id,
         }),
       );
     }
@@ -232,7 +252,14 @@ function App() {
    * ▶️ Add selected Player Cards to the Game Card Stacks
    *******************************************************************************************************************************/
 
-  function planningCards(cards: CardType[]) {
+  function planningCards(userCards: CardType[]) {
+    // Every living AI gets its own hand and puts in a random selection of it
+    const aiCards = players
+      .filter((p) => p.kind === PlayerKind.AI && p.hp > 0)
+      .flatMap((p) => randomSubset(generatePlayerCards(p)));
+
+    const cards = [...userCards, ...aiCards];
+
     for (let i = 0; i < cards.length; i++) {
       switch (cards[i].type) {
         case "color":
@@ -274,132 +301,189 @@ function App() {
   }
 
   /********************************************************************************************************************************
-   * ▶️ Picks a random Card from each Game Stack and updates the Log
+   * ▶️ Picks a random Card from each Game Stack:
+   *    1. Reveal (flip) all cards
+   *    2. Run a slot machine through the stacks until the picked cards are selected
+   *    3. Open the attack overlay
    *******************************************************************************************************************************/
 
   function pickCards() {
-    // Get a random number of all color cards and set that number to selected
-    const colorPick = Math.floor(Math.random() * colorCards.length);
-    const pickedColorCard = colorCards[colorPick];
-    setColorCards((prev) =>
-      prev.map((card, i) => ({
-        ...card,
-        visible: true,
-        selected: i === colorPick,
-      })),
-    );
+    // Determine the picks up front, the animation lands on these
+    const colorPick = randomInt(0, colorCards.length - 1);
+    const movementPick = randomInt(0, movementCards.length - 1);
+    const actionPick = randomInt(0, actionCards.length - 1);
+
     const pickedPlayer: PlayerType | undefined = players.find(
-      (p) => p.id === pickedColorCard.playerId,
+      (p) => p.id === colorCards[colorPick].playerId,
     );
+    if (!pickedPlayer) return;
 
-    // Get a random number of all movement cards and set that number to selected
-    const movementPick = Math.floor(Math.random() * movementCards.length);
+    const choice: AttackChoiceType = {
+      attacker: pickedPlayer,
+      movementCard: movementCards[movementPick],
+      actionCard: actionCards[actionPick],
+      targetId: null,
+    };
+
+    // 1. Reveal all cards (nothing selected yet)
+    setGamePhase(GamePhase.Revealing);
+    const reveal = (prev: CardType[]) =>
+      prev.map((card) => ({ ...card, visible: true, selected: false }));
+    setColorCards(reveal);
+    setActionCards(reveal);
     setMovementCards((prev) =>
-      prev.map((card, i) => ({
-        ...card,
-        visible: true,
-        selected: i === movementPick,
-      })),
+      prev.map((card, i) => ({ ...card, visible: true, selected: i === movementPick })),
     );
 
-    // Get a random number of all action cards and set that number to selected
-    const actionPick = Math.floor(Math.random() * actionCards.length);
-    setActionCards((prev) =>
-      prev.map((card, i) => ({
-        ...card,
-        visible: true,
-        selected: i === actionPick,
-      })),
-    );
-    const pickedActionCard: CardType = actionCards[actionPick];
+    // 2. Slot machine through the stacks, the action stack stops a bit later than the color stack
+    setTimeout(() => {
+      setGamePhase(GamePhase.Drawing);
+      const colorEnd = spinStack(setColorCards, colorCards.length, colorPick, 16);
+      const actionEnd = spinStack(setActionCards, actionCards.length, actionPick, 22);
+
+      // 3. Open the overlay after a short pause
+      setTimeout(() => startAttack(choice), Math.max(colorEnd, actionEnd) + landingPause);
+    }, revealDuration);
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ Slot machine: move the selection through a stack, slowing down, until it lands on finalIndex.
+   *    Returns the time (ms) at which it lands.
+   *******************************************************************************************************************************/
+
+  function spinStack(
+    setCards: Dispatch<SetStateAction<CardType[]>>,
+    length: number,
+    finalIndex: number,
+    steps: number,
+  ): number {
+    let time = 0;
+
+    for (let step = 0; step < steps; step++) {
+      // Count backwards from the final index, so the last step lands on it
+      const index = (((finalIndex - (steps - 1 - step)) % length) + length) % length;
+      // Ease out: short steps at the start, long steps at the end
+      const progress = step / (steps - 1);
+      time += spinMinStep + progress ** 3 * (spinMaxStep - spinMinStep);
+
+      setTimeout(
+        () => setCards((prev) => prev.map((card, i) => ({ ...card, selected: i === index }))),
+        time,
+      );
+    }
+
+    return time;
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ Opens the attack overlay for the picked player
+   *******************************************************************************************************************************/
+
+  function startAttack(choice: AttackChoiceType) {
+    const attacker = choice.attacker;
 
     /******************************************************************************************************************************
-     * 🤖 AI Route - Attack lower HP first, else attack Player
+     * 🤖 AI Route - Attack the rival first, else attack the player with the lowest HP
      *****************************************************************************************************************************/
-    if (pickedPlayer?.kind === PlayerKind.AI) {
-      // Update gamePhase
-      setGamePhase(GamePhase.AiAction);
-      // Filter opponents
-      const opponents = players.filter(
-        (p) => p.id !== pickedPlayer.id && p.hp > 0,
-      );
-      // Check if there are opponents
+    if (attacker.kind === PlayerKind.AI) {
+      const opponents = getOpponents(attacker);
       if (opponents.length === 0) return;
-      // Find opponent with least health
-      const target = opponents.reduce((lowest, p) =>
-        p.hp < lowest.hp ? p : lowest,
-      );
-      // Update players
-      setPlayers((prev) =>
-        prev.map((p) =>
-          p.id === target.id
-            ? { ...p, hp: Math.max(0, p.hp - (pickedActionCard.hp ?? 0)) }
-            : p,
-        ),
-      );
-      // Update log
-      addLogItem({
-        attacker: pickedPlayer,
-        movementCard: movementCards[movementPick],
-        actionCard: pickedActionCard,
-        target,
-      });
-      // Reset round after 5 seconds (for visual clarity that an AI has the action)
-      setTimeout(() => resetRound(), 1000);
+
+      setGamePhase(GamePhase.AiAction);
+      setAttackChoice(choice);
+
+      const target = chooseAiTarget(attacker, opponents);
+      // Show the chosen target, then resolve the attack
+      setTimeout(() => setAttackChoice({ ...choice, targetId: target.id }), aiChoiceDelay);
+      setTimeout(() => resolveAttack(choice, target), aiChoiceDelay + resolveDelay);
 
       /******************************************************************************************************************************
-       * 🧑‍🦱 Player Route - Let the player pick who to attack
+       * 🧑‍🦱 Player Route - Let the player pick who to attack in the overlay
        *****************************************************************************************************************************/
-    } else if (pickedPlayer?.kind === PlayerKind.User) {
-      // Update gamePhase
+    } else if (attacker.kind === PlayerKind.User) {
       setGamePhase(GamePhase.PlayerAction);
+      setAttackChoice(choice);
     }
   }
 
   /********************************************************************************************************************************
-   * ▶️ Based on the color picked let the corresponding player do the action on another player
+   * ▶️ All living players except the attacker
    *******************************************************************************************************************************/
 
-  function doActionOnPlayer(player: PlayerType) {
-    if (gamePhase !== GamePhase.PlayerAction) return;
-
-    const colorCard = colorCards.find((c) => c.selected);
-    const attacker = players.find((p) => p.id === colorCard?.playerId);
-    if (!attacker) return;
-
-    const pickedActionCard = actionCards.find((c) => c.selected);
-    if (!pickedActionCard) return;
-
-    if (!userPlayer) return;
-
-    addLogItem({
-      attacker: userPlayer,
-      movementCard: movementCards[0],
-      actionCard: pickedActionCard,
-      target: player,
-    });
-
-    setPlayers((prev) =>
-      prev.map((p) =>
-        p.id === player.id
-          ? { ...p, hp: Math.max(0, p.hp - (pickedActionCard.hp ?? 0)) }
-          : p,
-      ),
-    );
-
-    // Reset to next round
-    resetRound();
+  function getOpponents(attacker: PlayerType): PlayerType[] {
+    return players.filter((p) => p.id !== attacker.id && p.hp > 0);
   }
 
   /********************************************************************************************************************************
-   * ▶️ Reset all Card stacks for a new round
+   * ▶️ AI target: its rival (if still alive), otherwise the opponent with the lowest HP
    *******************************************************************************************************************************/
 
-  function resetRound() {
-    setColorCards(initialColorCards(players));
+  function chooseAiTarget(attacker: PlayerType, opponents: PlayerType[]): PlayerType {
+    const rivalId = rivals.get(attacker.id)?.attackerId;
+    const rival = opponents.find((p) => p.id === rivalId);
+    if (rival) return rival;
+
+    return opponents.reduce((lowest, p) => (p.hp < lowest.hp ? p : lowest));
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ The user picks a target in the overlay
+   *******************************************************************************************************************************/
+
+  function selectTarget(target: PlayerType) {
+    if (gamePhase !== GamePhase.PlayerAction) return;
+    if (!attackChoice || attackChoice.targetId !== null) return;
+
+    setAttackChoice({ ...attackChoice, targetId: target.id });
+    setTimeout(() => resolveAttack(attackChoice, target), resolveDelay);
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ Apply the damage, update the log and start a new round
+   *******************************************************************************************************************************/
+
+  function resolveAttack(choice: AttackChoiceType, target: PlayerType) {
+    const damage = choice.actionCard.hp ?? 0;
+    const nextPlayers = players.map((p) =>
+      p.id === target.id ? { ...p, hp: Math.max(0, p.hp - damage) } : p,
+    );
+
+    setPlayers(nextPlayers);
+    addLogItem({
+      attacker: choice.attacker,
+      movementCard: choice.movementCard,
+      actionCard: choice.actionCard,
+      target,
+    });
+    setAttackChoice(null);
+    resetRound(nextPlayers);
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ Reset all Card stacks for a new round (dead players can no longer be picked)
+   *******************************************************************************************************************************/
+
+  function resetRound(currentPlayers: PlayerType[] = players) {
+    setColorCards(initialColorCards(currentPlayers.filter((p) => p.hp > 0)));
     setMovementCards(initialMovementCards);
     setActionCards(initialActionCards);
     setPlayerCards(generatePlayerCards());
+    setGamePhase(GamePhase.Planning);
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ Start a completely new game
+   *******************************************************************************************************************************/
+
+  function restartGame() {
+    const newPlayers = createPlayers();
+    setPlayers(newPlayers);
+    setColorCards(initialColorCards(newPlayers));
+    setMovementCards(initialMovementCards);
+    setActionCards(initialActionCards);
+    setPlayerCards(generatePlayerCards(newPlayers.find((p) => p.kind === PlayerKind.User)));
+    setLogItems([]); // Also resets the rivals, as they are derived from the log
+    setAttackChoice(null);
     setGamePhase(GamePhase.Planning);
   }
 
@@ -409,7 +493,7 @@ function App() {
 
   return (
     <main className="flex h-screen w-screen">
-      <section className="w-3/4 flex flex-col bg-emerald-950 text-white">
+      <section className="relative w-3/4 flex flex-col bg-emerald-950 text-white">
         <div className="flex grow gap-8">
           <div className="flex w-1/2 items-center justify-center">
             <CardsList
@@ -438,7 +522,7 @@ function App() {
                 planningCards(playerCards.filter((card) => card.selected))
               }
               onPicking={pickCards}
-              onResetRound={resetRound}
+              onResetRound={() => resetRound()}
             />
           </div>
 
@@ -453,31 +537,52 @@ function App() {
             ></CardsList>
           </div>
         </div>
+
+        {attackChoice && (
+          <AttackOverlay
+            choice={attackChoice}
+            targets={getOpponents(attackChoice.attacker)}
+            rival={rivals.get(attackChoice.attacker.id)}
+            interactive={gamePhase === GamePhase.PlayerAction && attackChoice.targetId === null}
+            gamePhase={gamePhase}
+            onSelect={selectTarget}
+          />
+        )}
+
+        {userPlayer && userPlayer.hp <= 0 ? (
+          <dialog className="flex items-center justify-center absolute inset-0 z-1001 w-full h-full flex-col gap-4 bg-black/70 backdrop-blur-md text-white">
+            <span className="text-9xl">☠️</span>
+            <strong className="text-2xl">You died</strong>
+            <button type="button" onClick={restartGame} className="p-4 border-2 cursor-pointer">
+              Play again
+            </button>
+          </dialog>
+        ) : (
+          ""
+        )}
+
+        {userHasWon ? (
+          <dialog className="flex items-center justify-center absolute inset-0 z-1001 w-full h-full flex-col gap-4 bg-black/70 backdrop-blur-md text-white">
+            <span className="text-9xl">🏆</span>
+            <strong className="text-2xl">You won</strong>
+            <button type="button" onClick={restartGame} className="p-4 border-2 cursor-pointer">
+              Play again
+            </button>
+          </dialog>
+        ) : (
+          ""
+        )}
       </section>
       <aside className="w-1/4 flex flex-col border-l bg-amber-50">
         <div>
           <h2 className="p-4">Players</h2>
           {players.map((player) => (
-            <Player
-              key={player.id}
-              gamePhase={gamePhase}
-              player={player}
-              onClick={(player) => doActionOnPlayer(player)}
-            />
+            <Player key={player.id} player={player} />
           ))}
         </div>
 
         <LogList items={logItems}></LogList>
       </aside>
-
-      {userPlayer && userPlayer.hp <= 0 ? (
-        <dialog className="flex items-center justify-center fixed inset-0 w-full h-full flex-col gap-4 bg-black/50 text-white">
-          <span className="text-9xl">☠️</span>
-          <strong className="text-2xl">You died</strong>
-        </dialog>
-      ) : (
-        ""
-      )}
     </main>
   );
 }

@@ -17,6 +17,14 @@ export function GameControls({ gamePhase, onPlanning, onPicking, onResetRound }:
           </button>
       );
 
+    case GamePhase.Revealing:
+    case GamePhase.Drawing:
+      return (
+        <button type="button" disabled={true} className="p-4 border-2 opacity-50">
+          Drawing cards…
+        </button>
+      );
+
     case GamePhase.AiAction:
       return (
         <button type="button" disabled={true} className="p-4 border-2 opacity-50">

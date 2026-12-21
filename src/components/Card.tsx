@@ -1,22 +1,56 @@
 import { GamePhase, Owner } from "../App";
-import type { CardType } from "../types/CardType";
+import { ActionEffect, CardKind, type CardType } from "../types/CardType";
 
 export function Card({
   card,
   interactive,
   gamePhase,
+  lifted,
+  dimmed,
+  highlighted = false,
   onClick,
 }: {
   card: CardType;
   interactive: boolean;
   gamePhase: GamePhase;
+  lifted?: boolean; // Overrides the default (gamePhase based) lifted state
+  dimmed?: boolean; // Overrides the default (gamePhase based) grayscale state
+  highlighted?: boolean; // Adds a highlight ring around the card
   onClick?: () => void;
 }) {
+  // Phases in which a card of the game stacks is (being) selected
+  const isSelectionPhase =
+    gamePhase === GamePhase.Drawing ||
+    gamePhase === GamePhase.AiAction ||
+    gamePhase === GamePhase.PlayerAction;
+
+  // During the slot machine the selection moves fast, so the transitions must be fast too
+  const isSpinning = gamePhase === GamePhase.Drawing;
+
+  const isDimmed =
+    dimmed ?? (isSelectionPhase && (!card.selected || card.owner !== Owner.Game));
+
+  const isLifted =
+    lifted ??
+    ((card.selected && !isSelectionPhase && card.owner === Owner.Player) ||
+      (card.selected && isSelectionPhase && card.owner === Owner.Game));
+
+  // HP effect of an Action Card: damage costs HP, heal gives HP (Shield has no HP effect)
+  const hpLabel =
+    card.type === CardKind.Action && card.hp
+      ? card.effect === ActionEffect.Heal
+        ? { text: `+${card.hp} HP`, className: "bg-green-600" }
+        : card.effect === ActionEffect.Damage
+          ? { text: `-${card.hp} HP`, className: "bg-red-600" }
+          : null
+      : null;
+
   const faceClasses = `
     flex flex-col justify-center items-center rounded-lg overflow-hidden absolute inset-0
     shadow-lg backface-hidden transition-all duration-1000
     ${interactive ? `group-hover:shadow-lg` : `` /* Add visual feedback on hover */}
-    ${(gamePhase === GamePhase.AiAction || gamePhase === GamePhase.PlayerAction) && (!card.selected || card.owner !== Owner.Game) ? "grayscale" : "" /* Change visability depending on gamePhase */}
+    ${isDimmed ? "grayscale" : "" /* Change visability depending on gamePhase */}
+    ${isSpinning ? "duration-100!" : ""}
     `;
 
   return (
@@ -26,9 +60,10 @@ export function Card({
       title={card.name}
       className={`
         ${interactive ? `cursor-pointer scale-100 hover:scale-125 hover:z-999!` : ``}
-        ${interactive && gamePhase !== GamePhase.Planning ? `hover:rotate-6` : ``}
-        ${(card.selected && gamePhase !== GamePhase.AiAction && gamePhase !== GamePhase.PlayerAction && card.owner === Owner.Player) || (card.selected && (gamePhase === GamePhase.AiAction || gamePhase === GamePhase.PlayerAction) && card.owner === Owner.Game) ? "-top-8 z-999!" : "top-0" /* Highlight the card when it is selected */}
+        ${isLifted ? "-top-8 z-999!" : "top-0" /* Highlight the card when it is selected */}
+        ${highlighted ? "rounded-lg ring-4 ring-red-500 ring-offset-4 ring-offset-transparent" : "" /* Highlight ring (e.g. rival) */}
         ${card.visible ? "" : "rotate-y-180!" /* Reveal card value if visible */}
+        ${isSpinning ? "duration-100!" : ""}
         group flex flex-col relative font-bold aspect-2/3 w-32 rotate-y-0 backface-visible transform-3d transition-all duration-500 z-0
         `}
       onClick={onClick}
@@ -46,8 +81,13 @@ export function Card({
         >
           {card.icon}
         </span>
-        <span className="p-4 h-1/2 flex items-center justify-center text-slate-900/50 w-full">
-          {card.visible ? card.name : "?"}
+        <span className="p-4 h-1/2 flex flex-col items-center justify-center text-slate-900/50 w-full">
+          <span>{card.visible ? card.name : "?"}</span>
+          {card.visible && hpLabel && (
+            <span className={`mt-1 rounded-full px-2 py-0.5 text-[10px] leading-tight whitespace-nowrap text-white ${hpLabel.className}`}>
+              {hpLabel.text}
+            </span>
+          )}
         </span>
       </span>
 

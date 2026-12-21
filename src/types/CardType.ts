@@ -7,6 +7,12 @@ export enum CardKind {
   Action = "action",
 }
 
+export enum ActionEffect {
+  Damage = "damage",
+  Heal = "heal",
+  Shield = "shield",
+}
+
 export type CardType = {
   id: string;
   icon: string;
@@ -17,5 +23,6 @@ export type CardType = {
   visible: boolean;
   selected: boolean;
   hp?: number | null;
+  effect?: ActionEffect;
   playerId?: string;
 };

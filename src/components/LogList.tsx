@@ -39,6 +39,7 @@ export function LogList({ items }: { items: LogType[] }) {
               >
                 {item.actionCard.icon}{" "}
                 <span className="text-xs">{item.actionCard.name}</span>
+                {item.blocked && <span className="text-xs">(🛡️ blocked)</span>}
               </div>
               <div
                 className="h-9 flex shrink-0 border-y-2 border-e-2"

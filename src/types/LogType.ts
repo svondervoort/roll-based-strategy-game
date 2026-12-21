@@ -8,4 +8,5 @@ export type LogType = {
   target: PlayerType;
   movementCard: CardType;
   actionCard: CardType;
+  blocked?: boolean; // The attack was blocked by a shield
 };

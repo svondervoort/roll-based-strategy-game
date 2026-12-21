@@ -1,5 +1,5 @@
 import { GamePhase, Owner } from "../App";
-import type { CardType } from "../types/CardType";
+import { ActionEffect, CardKind, type CardType } from "../types/CardType";
 
 export function Card({
   card,
@@ -34,6 +34,16 @@ export function Card({
     lifted ??
     ((card.selected && !isSelectionPhase && card.owner === Owner.Player) ||
       (card.selected && isSelectionPhase && card.owner === Owner.Game));
+
+  // HP effect of an Action Card: damage costs HP, heal gives HP (Shield has no HP effect)
+  const hpLabel =
+    card.type === CardKind.Action && card.hp
+      ? card.effect === ActionEffect.Heal
+        ? { text: `+${card.hp} HP`, className: "bg-green-600" }
+        : card.effect === ActionEffect.Damage
+          ? { text: `-${card.hp} HP`, className: "bg-red-600" }
+          : null
+      : null;
 
   const faceClasses = `
     flex flex-col justify-center items-center rounded-lg overflow-hidden absolute inset-0
@@ -71,8 +81,13 @@ export function Card({
         >
           {card.icon}
         </span>
-        <span className="p-4 h-1/2 flex items-center justify-center text-slate-900/50 w-full">
-          {card.visible ? card.name : "?"}
+        <span className="p-4 h-1/2 flex flex-col items-center justify-center text-slate-900/50 w-full">
+          <span>{card.visible ? card.name : "?"}</span>
+          {card.visible && hpLabel && (
+            <span className={`mt-1 rounded-full px-2 py-0.5 text-[10px] leading-tight whitespace-nowrap text-white ${hpLabel.className}`}>
+              {hpLabel.text}
+            </span>
+          )}
         </span>
       </span>
 

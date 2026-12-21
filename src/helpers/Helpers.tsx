@@ -1,8 +1,15 @@
+import { ActionEffect } from "../types/CardType";
 import type { LogType } from "../types/LogType";
 import type { RivalType } from "../types/RivalType";
 
 export function randomInt(min: number, max: number): number {
     return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+// Shield indicator for a player, e.g. " 🛡️" or " 🛡️×3" (empty without shields)
+export function formatShields(shields: number): string {
+  if (shields <= 0) return "";
+  return shields === 1 ? " 🛡️" : ` 🛡️×${shields}`;
 }
 
 // Random selection of the items: every item has a 50% chance to be included
@@ -18,11 +25,14 @@ export const timeFormatter = new Intl.DateTimeFormat('nl-NL', {
   second: '2-digit',
 });
 
-// targetId -> attackerId -> number of attacks
+// targetId -> attackerId -> number of attacks (Heal and Shield are not counted)
 export function getAttackCounts(logItems: LogType[]): Map<string, Map<string, number>> {
   const counts = new Map<string, Map<string, number>>();
 
   for (const log of logItems) {
+    // Only attacks count, Heal and Shield do not make you a rival
+    if ((log.actionCard.effect ?? ActionEffect.Damage) !== ActionEffect.Damage) continue;
+
     const perTarget = counts.get(log.target.id) ?? new Map<string, number>();
     perTarget.set(log.attacker.id, (perTarget.get(log.attacker.id) ?? 0) + 1);
     counts.set(log.target.id, perTarget);

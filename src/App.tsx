@@ -9,7 +9,7 @@ import { Player } from "./components/Player";
 import { getRivals, randomInt, randomSubset } from "./helpers/Helpers";
 
 import type { AttackChoiceType } from "./types/AttackChoiceType";
-import { CardKind, type CardType } from "./types/CardType";
+import { ActionEffect, CardKind, type CardType } from "./types/CardType";
 import type { LogType } from "./types/LogType";
 import { PlayerKind, type PlayerType } from "./types/PlayerType";
 
@@ -45,12 +45,18 @@ const movements = [
   { icon: "🪄", name: "Teleport" },
 ];
 
+// weight: how likely the action is to end up in a hand (higher = more common)
+// Every action is also once in the base Action Stack
 const actions = [
-  { icon: "👊", name: "Punch", hp: 5 },
-  { icon: "🔫", name: "Pistol", hp: 10 },
-  { icon: "🚀", name: "Rocket", hp: 20 },
-  { icon: "🌟", name: "Special", hp: 50 },
+  { icon: "👊", name: "Punch", hp: 5, effect: ActionEffect.Damage, weight: 3 },
+  { icon: "🔫", name: "Pistol", hp: 10, effect: ActionEffect.Damage, weight: 3 },
+  { icon: "🚀", name: "Rocket", hp: 20, effect: ActionEffect.Damage, weight: 3 },
+  { icon: "🌟", name: "Special", hp: 50, effect: ActionEffect.Damage, weight: 3 },
+  { icon: "💊", name: "Heal", hp: 25, effect: ActionEffect.Heal, weight: 1 },
+  { icon: "🛡️", name: "Shield", hp: null, effect: ActionEffect.Shield, weight: 1 },
 ];
+
+type ActionDefinition = (typeof actions)[number];
 
 const playerDefaults: Omit<PlayerType, "id"> = {
   icon: "🤖",
@@ -59,6 +65,7 @@ const playerDefaults: Omit<PlayerType, "id"> = {
   hp: 100,
   maxHp: 100,
   kind: PlayerKind.AI,
+  shields: 0,
 };
 
 const cardDefaults: Omit<CardType, "id"> = {
@@ -73,6 +80,7 @@ const cardDefaults: Omit<CardType, "id"> = {
 };
 
 const cardsMaxAmount = 6;
+const colorCardChance = 0.4; // Chance that a new hand card is an own color card (else an action card)
 
 const aiChoiceDelay = 1500; // Time (ms) before the AI shows its chosen target
 const resolveDelay = 1000; // Time (ms) between choosing a target and resolving the attack
@@ -106,12 +114,7 @@ function App() {
   );
 
   const initialActionCards: CardType[] = actions.map((action) =>
-    createCard({
-      icon: action.icon,
-      name: action.name,
-      type: CardKind.Action,
-      hp: action.hp,
-    }),
+    createActionCard(action, Owner.Game),
   );
 
   const [gamePhase, setGamePhase] = useState<GamePhase>(GamePhase.Planning);
@@ -125,6 +128,10 @@ function App() {
     useState<CardType[]>(initialActionCards);
   const [playerCards, setPlayerCards] = useState<CardType[]>(() =>
     generatePlayerCards(),
+  );
+  // The hands of the AI players (playerId -> cards), kept between rounds just like the user's hand
+  const [aiHands, setAiHands] = useState<Record<string, CardType[]>>(() =>
+    createAiHands(players),
   );
   const [logItems, setLogItems] = useState<LogType[]>([]);
   const [attackChoice, setAttackChoice] = useState<AttackChoiceType | null>(null);
@@ -175,44 +182,85 @@ function App() {
   }
 
   /********************************************************************************************************************************
-   * ▶️ Generate a random collection of cards for a player (defaults to the user)
+   * ▶️ Generate random hand cards for a player (defaults to the user): own color cards and (weighted) action cards
    *******************************************************************************************************************************/
 
   function generatePlayerCards(
     player: PlayerType | undefined = players.find((p) => p.kind === PlayerKind.User),
+    count: number = cardsMaxAmount,
   ): CardType[] {
     const cards: CardType[] = [];
-    const playerCardsCount = randomInt(1, cardsMaxAmount / 2);
-    const remainingCardsCount = cardsMaxAmount - playerCardsCount;
-    // Create Player Cards
-    for (let i = 0; i < playerCardsCount; i++) {
-      cards.push(
-        createCard({
-          icon: player?.icon,
-          name: player?.name,
-          color: player?.color,
-          type: CardKind.Color,
-          owner: Owner.Player,
-          playerId: player?.id,
-        }),
-      );
-    }
-    // Fill remaining slots with Action Cards
-    for (let i = 0; i < remainingCardsCount; i++) {
-      // Select a random action from the possible actions
-      const action = actions[randomInt(0, actions.length - 1)];
-      cards.push(
-        createCard({
-          icon: action.icon,
-          name: action.name,
-          type: CardKind.Action,
-          owner: Owner.Player,
-          hp: action.hp,
-        }),
-      );
+
+    for (let i = 0; i < count; i++) {
+      if (Math.random() < colorCardChance) {
+        cards.push(
+          createCard({
+            icon: player?.icon,
+            name: player?.name,
+            color: player?.color,
+            type: CardKind.Color,
+            owner: Owner.Player,
+            playerId: player?.id,
+          }),
+        );
+      } else {
+        cards.push(createActionCard(pickWeightedAction(), Owner.Player));
+      }
     }
 
     return cards;
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ Keep the cards that were not put in and fill the empty slots with new cards
+   *******************************************************************************************************************************/
+
+  function refillHand(hand: CardType[], player: PlayerType | undefined): CardType[] {
+    const kept = hand.map((card) => ({ ...card, selected: false }));
+    return [...kept, ...generatePlayerCards(player, Math.max(0, cardsMaxAmount - kept.length))];
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ A full new hand for every AI player
+   *******************************************************************************************************************************/
+
+  function createAiHands(currentPlayers: PlayerType[]): Record<string, CardType[]> {
+    return Object.fromEntries(
+      currentPlayers
+        .filter((p) => p.kind === PlayerKind.AI)
+        .map((p) => [p.id, generatePlayerCards(p)]),
+    );
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ Random action, rare actions (low weight) are picked less often
+   *******************************************************************************************************************************/
+
+  function pickWeightedAction(): ActionDefinition {
+    const totalWeight = actions.reduce((sum, action) => sum + action.weight, 0);
+    let roll = Math.random() * totalWeight;
+
+    for (const action of actions) {
+      roll -= action.weight;
+      if (roll < 0) return action;
+    }
+
+    return actions[0];
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ Creates an Action Card from an action definition
+   *******************************************************************************************************************************/
+
+  function createActionCard(action: ActionDefinition, owner: Owner): CardType {
+    return createCard({
+      icon: action.icon,
+      name: action.name,
+      type: CardKind.Action,
+      owner,
+      hp: action.hp,
+      effect: action.effect,
+    });
   }
 
   /********************************************************************************************************************************
@@ -253,10 +301,21 @@ function App() {
    *******************************************************************************************************************************/
 
   function planningCards(userCards: CardType[]) {
-    // Every living AI gets its own hand and puts in a random selection of it
-    const aiCards = players
-      .filter((p) => p.kind === PlayerKind.AI && p.hp > 0)
-      .flatMap((p) => randomSubset(generatePlayerCards(p)));
+    // Every living AI puts in a selection of its hand, the rest stays in its hand
+    const aiCards: CardType[] = [];
+    const nextAiHands = { ...aiHands };
+
+    for (const ai of players.filter((p) => p.kind === PlayerKind.AI && p.hp > 0)) {
+      const hand = aiHands[ai.id] ?? [];
+      const played = chooseAiCards(hand);
+      aiCards.push(...played);
+      nextAiHands[ai.id] = hand.filter((card) => !played.includes(card));
+    }
+
+    setAiHands(nextAiHands);
+
+    // The user's played cards leave the hand, the rest is kept for the next round
+    setPlayerCards((prev) => prev.filter((card) => !card.selected));
 
     const cards = [...userCards, ...aiCards];
 
@@ -298,6 +357,25 @@ function App() {
       }
     }
     setGamePhase(GamePhase.Picking);
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ AI chooses which cards to put in: a random selection of its color cards and normal actions.
+   *    The costly Heal and Shield are only risked when it also puts in at least 2 own color cards.
+   *******************************************************************************************************************************/
+
+  function chooseAiCards(hand: CardType[]): CardType[] {
+    const colorCardsPlayed = randomSubset(hand.filter((card) => card.type === CardKind.Color));
+
+    const actionCardsPlayed = hand
+      .filter((card) => card.type === CardKind.Action)
+      .filter((card) => {
+        const isCostly = card.effect === ActionEffect.Heal || card.effect === ActionEffect.Shield;
+        if (isCostly && colorCardsPlayed.length < 2) return false;
+        return Math.random() < 0.5;
+      });
+
+    return [...colorCardsPlayed, ...actionCardsPlayed];
   }
 
   /********************************************************************************************************************************
@@ -383,22 +461,22 @@ function App() {
     const attacker = choice.attacker;
 
     /******************************************************************************************************************************
-     * 🤖 AI Route - Attack the rival first, else attack the player with the lowest HP
+     * 🤖 AI Route - Let the AI choose a target (see chooseAiTarget)
      *****************************************************************************************************************************/
     if (attacker.kind === PlayerKind.AI) {
-      const opponents = getOpponents(attacker);
-      if (opponents.length === 0) return;
+      const targets = getTargets(choice);
+      if (targets.length === 0) return;
 
       setGamePhase(GamePhase.AiAction);
       setAttackChoice(choice);
 
-      const target = chooseAiTarget(attacker, opponents);
+      const target = chooseAiTarget(choice, targets);
       // Show the chosen target, then resolve the attack
       setTimeout(() => setAttackChoice({ ...choice, targetId: target.id }), aiChoiceDelay);
-      setTimeout(() => resolveAttack(choice, target), aiChoiceDelay + resolveDelay);
+      setTimeout(() => resolveAction(choice, target), aiChoiceDelay + resolveDelay);
 
       /******************************************************************************************************************************
-       * 🧑‍🦱 Player Route - Let the player pick who to attack in the overlay
+       * 🧑‍🦱 Player Route - Let the player pick a target in the overlay
        *****************************************************************************************************************************/
     } else if (attacker.kind === PlayerKind.User) {
       setGamePhase(GamePhase.PlayerAction);
@@ -407,23 +485,40 @@ function App() {
   }
 
   /********************************************************************************************************************************
-   * ▶️ All living players except the attacker
+   * ▶️ Possible targets: damage can only be done to other living players,
+   *    Heal and Shield can also be used on yourself (listed first)
    *******************************************************************************************************************************/
 
-  function getOpponents(attacker: PlayerType): PlayerType[] {
-    return players.filter((p) => p.id !== attacker.id && p.hp > 0);
+  function getTargets(choice: AttackChoiceType): PlayerType[] {
+    const attacker = players.find((p) => p.id === choice.attacker.id);
+    const opponents = players.filter((p) => p.id !== choice.attacker.id && p.hp > 0);
+
+    if (choice.actionCard.effect === ActionEffect.Damage || !attacker) return opponents;
+    return [attacker, ...opponents];
   }
 
   /********************************************************************************************************************************
-   * ▶️ AI target: its rival (if still alive), otherwise the opponent with the lowest HP
+   * ▶️ AI target
+   *    Damage: only the opponents with the fewest shields are considered,
+   *            of those its rival (if still alive), otherwise the one with the lowest HP.
+   *    Heal / Shield: itself
    *******************************************************************************************************************************/
 
-  function chooseAiTarget(attacker: PlayerType, opponents: PlayerType[]): PlayerType {
+  function chooseAiTarget(choice: AttackChoiceType, targets: PlayerType[]): PlayerType {
+    const attacker = choice.attacker;
+
+    if (choice.actionCard.effect !== ActionEffect.Damage) {
+      return targets.find((p) => p.id === attacker.id) ?? targets[0];
+    }
+
+    const fewestShields = Math.min(...targets.map((p) => p.shields));
+    const candidates = targets.filter((p) => p.shields === fewestShields);
+
     const rivalId = rivals.get(attacker.id)?.attackerId;
-    const rival = opponents.find((p) => p.id === rivalId);
+    const rival = candidates.find((p) => p.id === rivalId);
     if (rival) return rival;
 
-    return opponents.reduce((lowest, p) => (p.hp < lowest.hp ? p : lowest));
+    return candidates.reduce((lowest, p) => (p.hp < lowest.hp ? p : lowest));
   }
 
   /********************************************************************************************************************************
@@ -435,25 +530,42 @@ function App() {
     if (!attackChoice || attackChoice.targetId !== null) return;
 
     setAttackChoice({ ...attackChoice, targetId: target.id });
-    setTimeout(() => resolveAttack(attackChoice, target), resolveDelay);
+    setTimeout(() => resolveAction(attackChoice, target), resolveDelay);
   }
 
   /********************************************************************************************************************************
-   * ▶️ Apply the damage, update the log and start a new round
+   * ▶️ Apply the action (damage, heal or shield), update the log and start a new round
    *******************************************************************************************************************************/
 
-  function resolveAttack(choice: AttackChoiceType, target: PlayerType) {
-    const damage = choice.actionCard.hp ?? 0;
-    const nextPlayers = players.map((p) =>
-      p.id === target.id ? { ...p, hp: Math.max(0, p.hp - damage) } : p,
-    );
+  function resolveAction(choice: AttackChoiceType, target: PlayerType) {
+    const effect = choice.actionCard.effect ?? ActionEffect.Damage;
+    const amount = choice.actionCard.hp ?? 0;
+    const currentTarget = players.find((p) => p.id === target.id) ?? target;
+    const blocked = effect === ActionEffect.Damage && currentTarget.shields > 0;
+
+    const nextPlayers = players.map((p) => {
+      if (p.id !== target.id) return p;
+
+      switch (effect) {
+        case ActionEffect.Heal:
+          return { ...p, hp: Math.min(p.maxHp, p.hp + amount) };
+        case ActionEffect.Shield:
+          return { ...p, shields: p.shields + 1 };
+        default:
+          // A shield blocks the attack completely, one shield is used up
+          return blocked
+            ? { ...p, shields: p.shields - 1 }
+            : { ...p, hp: Math.max(0, p.hp - amount) };
+      }
+    });
 
     setPlayers(nextPlayers);
     addLogItem({
       attacker: choice.attacker,
       movementCard: choice.movementCard,
       actionCard: choice.actionCard,
-      target,
+      target: currentTarget,
+      blocked,
     });
     setAttackChoice(null);
     resetRound(nextPlayers);
@@ -467,7 +579,20 @@ function App() {
     setColorCards(initialColorCards(currentPlayers.filter((p) => p.hp > 0)));
     setMovementCards(initialMovementCards);
     setActionCards(initialActionCards);
-    setPlayerCards(generatePlayerCards());
+    // Hands are kept, only the empty slots are filled with new cards
+    const user = currentPlayers.find((p) => p.kind === PlayerKind.User);
+    setPlayerCards((prev) => refillHand(prev, user));
+    setAiHands((prev) =>
+      Object.fromEntries(
+        Object.entries(prev).map(([playerId, hand]) => [
+          playerId,
+          refillHand(
+            hand,
+            currentPlayers.find((p) => p.id === playerId),
+          ),
+        ]),
+      ),
+    );
     setGamePhase(GamePhase.Planning);
   }
 
@@ -482,6 +607,7 @@ function App() {
     setMovementCards(initialMovementCards);
     setActionCards(initialActionCards);
     setPlayerCards(generatePlayerCards(newPlayers.find((p) => p.kind === PlayerKind.User)));
+    setAiHands(createAiHands(newPlayers));
     setLogItems([]); // Also resets the rivals, as they are derived from the log
     setAttackChoice(null);
     setGamePhase(GamePhase.Planning);
@@ -495,7 +621,7 @@ function App() {
     <main className="flex h-screen w-screen">
       <section className="relative w-3/4 flex flex-col bg-emerald-950 text-white">
         <div className="flex grow gap-8">
-          <div className="flex w-1/2 items-center justify-center">
+          <div className="flex w-1/2 min-w-0 items-center justify-center px-8">
             <CardsList
               title="Color Stack"
               owner={Owner.Game}
@@ -504,7 +630,7 @@ function App() {
               gamePhase={gamePhase}
             ></CardsList>
           </div>
-          <div className="flex w-1/2 items-center justify-center">
+          <div className="flex w-1/2 min-w-0 items-center justify-center px-8">
             <CardsList
               title="Action Stack"
               owner={Owner.Game}
@@ -541,7 +667,7 @@ function App() {
         {attackChoice && (
           <AttackOverlay
             choice={attackChoice}
-            targets={getOpponents(attackChoice.attacker)}
+            targets={getTargets(attackChoice)}
             rival={rivals.get(attackChoice.attacker.id)}
             interactive={gamePhase === GamePhase.PlayerAction && attackChoice.targetId === null}
             gamePhase={gamePhase}

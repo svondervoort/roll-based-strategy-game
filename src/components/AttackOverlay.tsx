@@ -1,8 +1,10 @@
 import { type GamePhase, Owner } from "../App";
 import type { AttackChoiceType } from "../types/AttackChoiceType";
-import { CardKind, type CardType } from "../types/CardType";
+import { ActionEffect, CardKind, type CardType } from "../types/CardType";
 import { PlayerKind, type PlayerType } from "../types/PlayerType";
 import type { RivalType } from "../types/RivalType";
+
+import { formatShields } from "../helpers/Helpers";
 
 import { Card } from "./Card";
 
@@ -38,11 +40,18 @@ export function AttackOverlay({
   const { attacker, actionCard, targetId } = choice;
   const isUser = attacker.kind === PlayerKind.User;
 
+  const verb =
+    actionCard.effect === ActionEffect.Heal
+      ? "heal"
+      : actionCard.effect === ActionEffect.Shield
+        ? "shield"
+        : "attack";
+
   return (
     <div className="absolute inset-0 z-1000 flex flex-col items-center justify-center gap-16 bg-black/70 backdrop-blur-md text-white">
       {/* Picked player and action */}
       <div className="flex flex-col items-center gap-4">
-        <h2>{isUser ? "Choose who to attack" : `${attacker.name} is choosing a target…`}</h2>
+        <h2>{isUser ? `Choose who to ${verb}` : `${attacker.name} is choosing who to ${verb}…`}</h2>
         <div className="flex items-center gap-6">
           <Card
             card={playerToCard(attacker, false)}
@@ -67,6 +76,7 @@ export function AttackOverlay({
         {targets.map((target) => {
           const isChosen = target.id === targetId;
           const isRival = target.id === rival?.attackerId;
+          const isSelf = target.id === attacker.id;
           return (
             <div key={target.id} className="flex flex-col items-center gap-2">
               <Card
@@ -79,8 +89,13 @@ export function AttackOverlay({
                 onClick={() => onSelect(target)}
               />
               <span className="text-sm">
-                {target.hp}/{target.maxHp} HP
+                {target.hp}/{target.maxHp} HP{formatShields(target.shields)}
               </span>
+              {isSelf && (
+                <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs font-bold uppercase">
+                  Yourself
+                </span>
+              )}
               {isRival && rival && (
                 <span className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-bold uppercase">
                   Rival · {rival.count}×

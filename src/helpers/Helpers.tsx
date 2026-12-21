@@ -17,6 +17,11 @@ export function randomSubset<T>(items: T[]): T[] {
   return items.filter(() => Math.random() < 0.5);
 }
 
+export function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+
 export const timeFormatter = new Intl.DateTimeFormat('nl-NL', {
   day: '2-digit',
   month: '2-digit',

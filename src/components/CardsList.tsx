@@ -24,16 +24,22 @@ export function CardsList({
   gamePhase: GamePhase;
   onClick?: (card: CardType) => void;
 }) {
+  const isStack = owner === Owner.Game;
+
   return (
-    <div>
+    <div className="min-w-0 max-w-full">
       <h2 className="mb-4">{ title }</h2>
       <div className={`
-          flex flex-wrap perspective-midrange
-          ${ owner === Owner.Game ? "" : "gap-2" }
+          flex perspective-midrange
+          ${ isStack ? "" : "flex-wrap gap-2" }
         `}>
         {cards.map((card, i) => (
           <div key={card.id} className={`
-            ${ i !== 0 && owner === Owner.Game ? "-ms-22" : "" }
+            ${ isStack
+              // Stack: every card shows a 40px strip of itself, the last card is shown completely.
+              // When there is not enough room the strips shrink, so the cards overlap more instead of wrapping.
+              ? i === cards.length - 1 ? "shrink-0" : "w-10 min-w-0 shrink"
+              : "" }
           `}>
             <Card card={card} interactive={interactive} gamePhase={gamePhase} onClick={ () => onClick?.(card) }></Card>
           </div>

@@ -11,4 +11,5 @@ export type PlayerType = {
   hp: number;
   maxHp: number;
   kind: PlayerKind;
+  shields: number; // Every shield blocks one attack completely, shields stack
 };

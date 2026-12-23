@@ -13,6 +13,12 @@ export enum ActionEffect {
   Shield = "shield",
 }
 
+export enum MovementMode {
+  Walk = "walk", // Has to go around rocks and other players
+  Jump = "jump", // Passes over rocks and other players
+  Teleport = "teleport", // Straight to any free cell
+}
+
 export type CardType = {
   id: string;
   icon: string;
@@ -24,5 +30,8 @@ export type CardType = {
   selected: boolean;
   hp?: number | null;
   effect?: ActionEffect;
+  range?: number; // Action Card: maximum distance to the target
+  steps?: number; // Movement Card: maximum number of steps
+  mode?: MovementMode; // Movement Card: how it moves
   playerId?: string;
 };

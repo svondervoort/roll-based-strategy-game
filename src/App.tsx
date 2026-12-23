@@ -1,15 +1,29 @@
 import { type Dispatch, type SetStateAction, useMemo, useState } from "react";
 
-import { AttackOverlay } from "./components/AttackOverlay";
+import { BoardDrawer } from "./components/BoardDrawer";
 import { CardsList } from "./components/CardsList";
+import { GameBoard } from "./components/GameBoard";
 import { GameControls } from "./components/GameControls";
 import { LogList } from "./components/LogList";
 import { Player } from "./components/Player";
+import { TurnHeader } from "./components/TurnHeader";
 
+import { planAiTurn } from "./helpers/AiStrategy";
+import {
+  buildRoute,
+  createRocks,
+  type Destinations,
+  getAllCells,
+  getDestinations,
+  getDistance,
+  startPositions,
+  toKey,
+} from "./helpers/Board";
 import { getRivals, randomInt, randomSubset } from "./helpers/Helpers";
 
 import type { AttackChoiceType } from "./types/AttackChoiceType";
-import { ActionEffect, CardKind, type CardType } from "./types/CardType";
+import type { Position, PositionsType } from "./types/BoardType";
+import { ActionEffect, CardKind, type CardType, MovementMode } from "./types/CardType";
 import type { LogType } from "./types/LogType";
 import { PlayerKind, type PlayerType } from "./types/PlayerType";
 
@@ -22,6 +36,9 @@ export enum GamePhase {
   Picking = "picking",
   Revealing = "revealing",
   Drawing = "drawing",
+  AiMove = "aiMove",
+  PlayerMove = "playerMove",
+  Moving = "moving",
   AiAction = "aiAction",
   PlayerAction = "playerAction",
 }
@@ -38,22 +55,33 @@ const colors = [
   { color: "oklch(79.5% 0.184 86.047)", name: "Yellow" },
 ];
 
+// weight: how likely the movement is to end up in a hand (higher = more common)
+// Every movement is also once in the base Movement Stack
 const movements = [
-  { icon: "🚶‍➡️", name: "Walk" },
-  { icon: "🏃‍➡️", name: "Run" },
-  { icon: "🦘", name: "Jump" },
-  { icon: "🪄", name: "Teleport" },
+  { icon: "🚶‍➡️", name: "Walk", steps: 2, mode: MovementMode.Walk, weight: 3 },
+  { icon: "🏃‍➡️", name: "Run", steps: 4, mode: MovementMode.Walk, weight: 3 },
+  { icon: "🦘", name: "Jump", steps: 3, mode: MovementMode.Jump, weight: 2 },
+  {
+    icon: "🪄",
+    name: "Teleport",
+    steps: Number.POSITIVE_INFINITY,
+    mode: MovementMode.Teleport,
+    weight: 1,
+  },
 ];
 
+type MovementDefinition = (typeof movements)[number];
+
 // weight: how likely the action is to end up in a hand (higher = more common)
+// range: maximum distance to the target in cells, counted without diagonals
 // Every action is also once in the base Action Stack
 const actions = [
-  { icon: "👊", name: "Punch", hp: 5, effect: ActionEffect.Damage, weight: 3 },
-  { icon: "🔫", name: "Pistol", hp: 10, effect: ActionEffect.Damage, weight: 3 },
-  { icon: "🚀", name: "Rocket", hp: 20, effect: ActionEffect.Damage, weight: 3 },
-  { icon: "🌟", name: "Special", hp: 50, effect: ActionEffect.Damage, weight: 3 },
-  { icon: "💊", name: "Heal", hp: 25, effect: ActionEffect.Heal, weight: 1 },
-  { icon: "🛡️", name: "Shield", hp: null, effect: ActionEffect.Shield, weight: 1 },
+  { icon: "👊", name: "Punch", hp: 5, range: 1, effect: ActionEffect.Damage, weight: 3 },
+  { icon: "🔫", name: "Pistol", hp: 10, range: 4, effect: ActionEffect.Damage, weight: 3 },
+  { icon: "🚀", name: "Rocket", hp: 20, range: 6, effect: ActionEffect.Damage, weight: 3 },
+  { icon: "🌟", name: "Special", hp: 50, range: 2, effect: ActionEffect.Damage, weight: 3 },
+  { icon: "💊", name: "Heal", hp: 25, range: 3, effect: ActionEffect.Heal, weight: 1 },
+  { icon: "🛡️", name: "Shield", hp: null, range: 3, effect: ActionEffect.Shield, weight: 1 },
 ];
 
 type ActionDefinition = (typeof actions)[number];
@@ -80,14 +108,17 @@ const cardDefaults: Omit<CardType, "id"> = {
 };
 
 const cardsMaxAmount = 6;
-const colorCardChance = 0.4; // Chance that a new hand card is an own color card (else an action card)
+const colorCardChance = 0.35; // Chance that a new hand card is an own color card
+const movementCardChance = 0.25; // Chance that a new hand card is a movement card (else an action card)
 
-const aiChoiceDelay = 1500; // Time (ms) before the AI shows its chosen target
+const aiChoiceDelay = 1200; // Time (ms) before the AI moves and before it shows its chosen target
+const stepDuration = 160; // Time (ms) per step on the board
+const missDelay = 1500; // Time (ms) to show that nobody is within range
 const resolveDelay = 1000; // Time (ms) between choosing a target and resolving the attack
 const revealDuration = 1200; // Time (ms) to flip all stack cards before the slot machine starts
 const spinMinStep = 60; // Fastest step (ms) of the slot machine
 const spinMaxStep = 450; // Slowest (last) step (ms) of the slot machine
-const landingPause = 1000; // Time (ms) between the slot machine landing and opening the overlay
+const landingPause = 1000; // Time (ms) between the slot machine landing and opening the board
 
 function App() {
   /********************************************************************************************************************************
@@ -106,11 +137,7 @@ function App() {
     );
 
   const initialMovementCards: CardType[] = movements.map((movement) =>
-    createCard({
-      icon: movement.icon,
-      name: movement.name,
-      type: CardKind.Movement,
-    }),
+    createMovementCard(movement, Owner.Game),
   );
 
   const initialActionCards: CardType[] = actions.map((action) =>
@@ -133,10 +160,15 @@ function App() {
   const [aiHands, setAiHands] = useState<Record<string, CardType[]>>(() =>
     createAiHands(players),
   );
+  const [positions, setPositions] = useState<PositionsType>(() => createPositions(players));
+  const [rocks, setRocks] = useState<Position[]>(createRocks);
   const [logItems, setLogItems] = useState<LogType[]>([]);
   const [attackChoice, setAttackChoice] = useState<AttackChoiceType | null>(null);
 
   const userPlayer = players.find((p) => p.kind === PlayerKind.User);
+
+  const livingPlayers = players.filter((p) => p.hp > 0); // Dead players leave the board
+  const rockKeys = new Set(rocks.map(toKey));
 
   // The user wins when they are still alive and every AI is dead
   const userHasWon =
@@ -182,7 +214,7 @@ function App() {
   }
 
   /********************************************************************************************************************************
-   * ▶️ Generate random hand cards for a player (defaults to the user): own color cards and (weighted) action cards
+   * ▶️ Generate random hand cards for a player (defaults to the user): own color cards and (weighted) movement and action cards
    *******************************************************************************************************************************/
 
   function generatePlayerCards(
@@ -192,7 +224,8 @@ function App() {
     const cards: CardType[] = [];
 
     for (let i = 0; i < count; i++) {
-      if (Math.random() < colorCardChance) {
+      const roll = Math.random();
+      if (roll < colorCardChance) {
         cards.push(
           createCard({
             icon: player?.icon,
@@ -203,8 +236,10 @@ function App() {
             playerId: player?.id,
           }),
         );
+      } else if (roll < colorCardChance + movementCardChance) {
+        cards.push(createMovementCard(pickWeighted(movements), Owner.Player));
       } else {
-        cards.push(createActionCard(pickWeightedAction(), Owner.Player));
+        cards.push(createActionCard(pickWeighted(actions), Owner.Player));
       }
     }
 
@@ -233,19 +268,19 @@ function App() {
   }
 
   /********************************************************************************************************************************
-   * ▶️ Random action, rare actions (low weight) are picked less often
+   * ▶️ Random item, rare items (low weight) are picked less often
    *******************************************************************************************************************************/
 
-  function pickWeightedAction(): ActionDefinition {
-    const totalWeight = actions.reduce((sum, action) => sum + action.weight, 0);
+  function pickWeighted<T extends { weight: number }>(items: T[]): T {
+    const totalWeight = items.reduce((sum, item) => sum + item.weight, 0);
     let roll = Math.random() * totalWeight;
 
-    for (const action of actions) {
-      roll -= action.weight;
-      if (roll < 0) return action;
+    for (const item of items) {
+      roll -= item.weight;
+      if (roll < 0) return item;
     }
 
-    return actions[0];
+    return items[0];
   }
 
   /********************************************************************************************************************************
@@ -260,7 +295,31 @@ function App() {
       owner,
       hp: action.hp,
       effect: action.effect,
+      range: action.range,
     });
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ Creates a Movement Card from a movement definition
+   *******************************************************************************************************************************/
+
+  function createMovementCard(movement: MovementDefinition, owner: Owner): CardType {
+    return createCard({
+      icon: movement.icon,
+      name: movement.name,
+      type: CardKind.Movement,
+      owner,
+      steps: movement.steps,
+      mode: movement.mode,
+    });
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ Every player starts on a fixed position
+   *******************************************************************************************************************************/
+
+  function createPositions(currentPlayers: PlayerType[]): PositionsType {
+    return Object.fromEntries(currentPlayers.map((p, i) => [p.id, startPositions[i]]));
   }
 
   /********************************************************************************************************************************
@@ -360,7 +419,7 @@ function App() {
   }
 
   /********************************************************************************************************************************
-   * ▶️ AI chooses which cards to put in: a random selection of its color cards and normal actions.
+   * ▶️ AI chooses which cards to put in: a random selection of its color cards, movements and normal actions.
    *    The costly Heal and Shield are only risked when it also puts in at least 2 own color cards.
    *******************************************************************************************************************************/
 
@@ -375,14 +434,18 @@ function App() {
         return Math.random() < 0.5;
       });
 
-    return [...colorCardsPlayed, ...actionCardsPlayed];
+    const movementCardsPlayed = randomSubset(
+      hand.filter((card) => card.type === CardKind.Movement),
+    );
+
+    return [...colorCardsPlayed, ...movementCardsPlayed, ...actionCardsPlayed];
   }
 
   /********************************************************************************************************************************
    * ▶️ Picks a random Card from each Game Stack:
    *    1. Reveal (flip) all cards
    *    2. Run a slot machine through the stacks until the picked cards are selected
-   *    3. Open the attack overlay
+   *    3. Open the board
    *******************************************************************************************************************************/
 
   function pickCards() {
@@ -409,18 +472,20 @@ function App() {
       prev.map((card) => ({ ...card, visible: true, selected: false }));
     setColorCards(reveal);
     setActionCards(reveal);
-    setMovementCards((prev) =>
-      prev.map((card, i) => ({ ...card, visible: true, selected: i === movementPick })),
-    );
+    setMovementCards(reveal);
 
-    // 2. Slot machine through the stacks, the action stack stops a bit later than the color stack
+    // 2. Slot machine through the stacks, they stop one after the other
     setTimeout(() => {
       setGamePhase(GamePhase.Drawing);
       const colorEnd = spinStack(setColorCards, colorCards.length, colorPick, 16);
+      const movementEnd = spinStack(setMovementCards, movementCards.length, movementPick, 19);
       const actionEnd = spinStack(setActionCards, actionCards.length, actionPick, 22);
 
-      // 3. Open the overlay after a short pause
-      setTimeout(() => startAttack(choice), Math.max(colorEnd, actionEnd) + landingPause);
+      // 3. Open the board after a short pause
+      setTimeout(
+        () => startTurn(choice),
+        Math.max(colorEnd, movementEnd, actionEnd) + landingPause,
+      );
     }, revealDuration);
   }
 
@@ -454,75 +519,117 @@ function App() {
   }
 
   /********************************************************************************************************************************
-   * ▶️ Opens the attack overlay for the picked player
+   * ▶️ Opens the board for the picked player: first move, then use the action
    *******************************************************************************************************************************/
 
-  function startAttack(choice: AttackChoiceType) {
+  function startTurn(choice: AttackChoiceType) {
     const attacker = choice.attacker;
+    setAttackChoice(choice);
 
-    /******************************************************************************************************************************
-     * 🤖 AI Route - Let the AI choose a target (see chooseAiTarget)
-     *****************************************************************************************************************************/
-    if (attacker.kind === PlayerKind.AI) {
-      const targets = getTargets(choice);
-      if (targets.length === 0) return;
+    // 🧑‍🦱 Player Route - The user picks a cell on the board (see moveUser)
+    if (attacker.kind === PlayerKind.User) {
+      setGamePhase(GamePhase.PlayerMove);
+      return;
+    }
 
-      setGamePhase(GamePhase.AiAction);
-      setAttackChoice(choice);
+    // 🤖 AI Route - Show where the AI can go, move and then use the action
+    setGamePhase(GamePhase.AiMove);
+    const { destination, target } = planAiTurn({
+      attacker,
+      actionCard: choice.actionCard,
+      cells: getTurnDestinations(choice).cells,
+      opponents: livingPlayers.filter((p) => p.id !== attacker.id),
+      positions,
+      rocks: rockKeys,
+      rivalId: rivals.get(attacker.id)?.attackerId,
+    });
 
-      const target = chooseAiTarget(choice, targets);
-      // Show the chosen target, then resolve the attack
-      setTimeout(() => setAttackChoice({ ...choice, targetId: target.id }), aiChoiceDelay);
-      setTimeout(() => resolveAction(choice, target), aiChoiceDelay + resolveDelay);
+    setTimeout(() => {
+      movePlayer(choice, destination, () => {
+        setGamePhase(GamePhase.AiAction);
+        if (!target) {
+          setTimeout(() => resolveAction(choice, null), missDelay);
+          return;
+        }
+        setTimeout(() => setAttackChoice({ ...choice, targetId: target.id }), aiChoiceDelay);
+        setTimeout(() => resolveAction(choice, target), aiChoiceDelay + resolveDelay);
+      });
+    }, aiChoiceDelay);
+  }
 
-      /******************************************************************************************************************************
-       * 🧑‍🦱 Player Route - Let the player pick a target in the overlay
-       *****************************************************************************************************************************/
-    } else if (attacker.kind === PlayerKind.User) {
+  /********************************************************************************************************************************
+   * ▶️ Where the picked player can go with the picked Movement Card
+   *******************************************************************************************************************************/
+
+  function getTurnDestinations(choice: AttackChoiceType): Destinations {
+    const others = livingPlayers.filter((p) => p.id !== choice.attacker.id);
+    const blocked = new Set([...rockKeys, ...others.map((p) => toKey(positions[p.id]))]);
+
+    return getDestinations(
+      positions[choice.attacker.id],
+      {
+        steps: choice.movementCard.steps ?? 0,
+        mode: choice.movementCard.mode ?? MovementMode.Walk,
+      },
+      blocked,
+    );
+  }
+
+  function getTurnRoute(choice: AttackChoiceType, destination: Position): Position[] {
+    return buildRoute(
+      getTurnDestinations(choice).search,
+      destination,
+      choice.movementCard.mode ?? MovementMode.Walk,
+    );
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ Walk the route cell by cell, onArrive is called after the last step
+   *******************************************************************************************************************************/
+
+  function movePlayer(choice: AttackChoiceType, destination: Position, onArrive: () => void) {
+    const route = getTurnRoute(choice, destination);
+    setGamePhase(GamePhase.Moving);
+
+    route.forEach((position, i) => {
+      setTimeout(
+        () => setPositions((prev) => ({ ...prev, [choice.attacker.id]: position })),
+        i * stepDuration,
+      );
+    });
+    setTimeout(onArrive, route.length * stepDuration);
+  }
+
+  /********************************************************************************************************************************
+   * ▶️ The user picks a cell on the board
+   *******************************************************************************************************************************/
+
+  function moveUser(destination: Position) {
+    if (gamePhase !== GamePhase.PlayerMove || !attackChoice) return;
+
+    movePlayer(attackChoice, destination, () => {
       setGamePhase(GamePhase.PlayerAction);
-      setAttackChoice(choice);
-    }
+      // Nobody within range: the action is lost
+      if (getTargets(attackChoice, destination).length === 0) {
+        setTimeout(() => resolveAction(attackChoice, null), missDelay);
+      }
+    });
   }
 
   /********************************************************************************************************************************
-   * ▶️ Possible targets: damage can only be done to other living players,
-   *    Heal and Shield can also be used on yourself (listed first)
+   * ▶️ Possible targets within range of the given position. Damage can only be done to other living players,
+   *    Heal and Shield can also be used on yourself.
    *******************************************************************************************************************************/
 
-  function getTargets(choice: AttackChoiceType): PlayerType[] {
-    const attacker = players.find((p) => p.id === choice.attacker.id);
-    const opponents = players.filter((p) => p.id !== choice.attacker.id && p.hp > 0);
-
-    if (choice.actionCard.effect === ActionEffect.Damage || !attacker) return opponents;
-    return [attacker, ...opponents];
+  function getTargets(choice: AttackChoiceType, from: Position): PlayerType[] {
+    return livingPlayers.filter((p) => {
+      if (p.id === choice.attacker.id) return choice.actionCard.effect !== ActionEffect.Damage;
+      return getDistance(from, positions[p.id]) <= (choice.actionCard.range ?? 0);
+    });
   }
 
   /********************************************************************************************************************************
-   * ▶️ AI target
-   *    Damage: only the opponents with the fewest shields are considered,
-   *            of those its rival (if still alive), otherwise the one with the lowest HP.
-   *    Heal / Shield: itself
-   *******************************************************************************************************************************/
-
-  function chooseAiTarget(choice: AttackChoiceType, targets: PlayerType[]): PlayerType {
-    const attacker = choice.attacker;
-
-    if (choice.actionCard.effect !== ActionEffect.Damage) {
-      return targets.find((p) => p.id === attacker.id) ?? targets[0];
-    }
-
-    const fewestShields = Math.min(...targets.map((p) => p.shields));
-    const candidates = targets.filter((p) => p.shields === fewestShields);
-
-    const rivalId = rivals.get(attacker.id)?.attackerId;
-    const rival = candidates.find((p) => p.id === rivalId);
-    if (rival) return rival;
-
-    return candidates.reduce((lowest, p) => (p.hp < lowest.hp ? p : lowest));
-  }
-
-  /********************************************************************************************************************************
-   * ▶️ The user picks a target in the overlay
+   * ▶️ The user picks a target on the board, or skips the action
    *******************************************************************************************************************************/
 
   function selectTarget(target: PlayerType) {
@@ -533,18 +640,25 @@ function App() {
     setTimeout(() => resolveAction(attackChoice, target), resolveDelay);
   }
 
+  function skipAction() {
+    if (gamePhase !== GamePhase.PlayerAction) return;
+    if (!attackChoice || attackChoice.targetId !== null) return;
+
+    resolveAction(attackChoice, null, true);
+  }
+
   /********************************************************************************************************************************
-   * ▶️ Apply the action (damage, heal or shield), update the log and start a new round
+   * ▶️ Apply the action (damage, heal or shield), update the log and start a new round.
+   *    Without a target the action has no effect.
    *******************************************************************************************************************************/
 
-  function resolveAction(choice: AttackChoiceType, target: PlayerType) {
+  function resolveAction(choice: AttackChoiceType, target: PlayerType | null, skipped = false) {
     const effect = choice.actionCard.effect ?? ActionEffect.Damage;
     const amount = choice.actionCard.hp ?? 0;
-    const currentTarget = players.find((p) => p.id === target.id) ?? target;
-    const blocked = effect === ActionEffect.Damage && currentTarget.shields > 0;
+    const blocked = effect === ActionEffect.Damage && !!target && target.shields > 0;
 
     const nextPlayers = players.map((p) => {
-      if (p.id !== target.id) return p;
+      if (p.id !== target?.id) return p;
 
       switch (effect) {
         case ActionEffect.Heal:
@@ -564,8 +678,9 @@ function App() {
       attacker: choice.attacker,
       movementCard: choice.movementCard,
       actionCard: choice.actionCard,
-      target: currentTarget,
+      target,
       blocked,
+      skipped,
     });
     setAttackChoice(null);
     resetRound(nextPlayers);
@@ -603,6 +718,8 @@ function App() {
   function restartGame() {
     const newPlayers = createPlayers();
     setPlayers(newPlayers);
+    setPositions(createPositions(newPlayers));
+    setRocks(createRocks());
     setColorCards(initialColorCards(newPlayers));
     setMovementCards(initialMovementCards);
     setActionCards(initialActionCards);
@@ -614,14 +731,45 @@ function App() {
   }
 
   /********************************************************************************************************************************
+   * ▶️ What the board shows in the current phase
+   *******************************************************************************************************************************/
+
+  const isMovePhase = gamePhase === GamePhase.PlayerMove || gamePhase === GamePhase.AiMove;
+  const isActionPhase = gamePhase === GamePhase.PlayerAction || gamePhase === GamePhase.AiAction;
+
+  const destinations = attackChoice && isMovePhase ? getTurnDestinations(attackChoice).cells : [];
+  const activePosition = attackChoice && positions[attackChoice.attacker.id];
+  const targets =
+    attackChoice && activePosition && isActionPhase ? getTargets(attackChoice, activePosition) : [];
+  const rangeCells =
+    attackChoice && activePosition && isActionPhase
+      ? getAllCells().filter(
+          (cell) => getDistance(cell, activePosition) <= (attackChoice.actionCard.range ?? 0),
+        )
+      : [];
+  const canTarget =
+    gamePhase === GamePhase.PlayerAction && targets.length > 0 && attackChoice?.targetId === null;
+
+  function getBoardMessage(): string {
+    if (!attackChoice) return "Game board";
+    const isUser = attackChoice.attacker.kind === PlayerKind.User;
+    const name = attackChoice.attacker.name;
+
+    if (isMovePhase) return isUser ? "Choose where to move" : `${name} is choosing where to move…`;
+    if (!isActionPhase) return isUser ? "You are moving…" : `${name} is moving…`;
+    if (targets.length === 0) return "Nobody within range, the action is lost";
+    return isUser ? "Choose your target" : `${name} is choosing a target…`;
+  }
+
+  /********************************************************************************************************************************
    * 🖼️ Renders the app
    *******************************************************************************************************************************/
 
   return (
     <main className="flex h-screen w-screen">
-      <section className="relative w-3/4 flex flex-col bg-emerald-950 text-white">
-        <div className="flex grow gap-8">
-          <div className="flex w-1/2 min-w-0 items-center justify-center px-8">
+      <section className="relative w-3/4 flex flex-col pl-10 bg-emerald-950 text-white">
+        <div className="flex grow">
+          <div className="flex w-1/3 min-w-0 items-center justify-center px-4">
             <CardsList
               title="Color Stack"
               owner={Owner.Game}
@@ -630,7 +778,16 @@ function App() {
               gamePhase={gamePhase}
             ></CardsList>
           </div>
-          <div className="flex w-1/2 min-w-0 items-center justify-center px-8">
+          <div className="flex w-1/3 min-w-0 items-center justify-center px-4">
+            <CardsList
+              title="Movement Stack"
+              owner={Owner.Game}
+              cards={movementCards}
+              interactive={false}
+              gamePhase={gamePhase}
+            ></CardsList>
+          </div>
+          <div className="flex w-1/3 min-w-0 items-center justify-center px-4">
             <CardsList
               title="Action Stack"
               owner={Owner.Game}
@@ -664,16 +821,52 @@ function App() {
           </div>
         </div>
 
-        {attackChoice && (
-          <AttackOverlay
-            choice={attackChoice}
-            targets={getTargets(attackChoice)}
-            rival={rivals.get(attackChoice.attacker.id)}
-            interactive={gamePhase === GamePhase.PlayerAction && attackChoice.targetId === null}
-            gamePhase={gamePhase}
-            onSelect={selectTarget}
+        <BoardDrawer
+          forceOpen={attackChoice !== null}
+          header={
+            <TurnHeader choice={attackChoice} message={getBoardMessage()}>
+              {gamePhase === GamePhase.PlayerMove && activePosition && (
+                <button
+                  type="button"
+                  onClick={() => moveUser(activePosition)}
+                  className="shrink-0 cursor-pointer border-2 px-4 py-2"
+                >
+                  Stay here
+                </button>
+              )}
+              {canTarget && (
+                <button
+                  type="button"
+                  onClick={skipAction}
+                  className="shrink-0 cursor-pointer border-2 px-4 py-2"
+                >
+                  Skip action
+                </button>
+              )}
+            </TurnHeader>
+          }
+        >
+          <GameBoard
+            players={livingPlayers}
+            positions={positions}
+            rocks={rockKeys}
+            activePlayer={attackChoice?.attacker}
+            rival={attackChoice ? rivals.get(attackChoice.attacker.id) : undefined}
+            destinationKeys={new Set(destinations.map(toKey))}
+            rangeKeys={new Set(rangeCells.map(toKey))}
+            isFriendlyAction={
+              attackChoice?.actionCard.effect === ActionEffect.Heal ||
+              attackChoice?.actionCard.effect === ActionEffect.Shield
+            }
+            targetIds={new Set(targets.map((p) => p.id))}
+            chosenTargetId={attackChoice?.targetId ?? null}
+            canMove={gamePhase === GamePhase.PlayerMove}
+            canTarget={canTarget}
+            getRoute={(position) => (attackChoice ? getTurnRoute(attackChoice, position) : [])}
+            onMove={moveUser}
+            onTarget={selectTarget}
           />
-        )}
+        </BoardDrawer>
 
         {userPlayer && userPlayer.hp <= 0 ? (
           <dialog className="flex items-center justify-center absolute inset-0 z-1001 w-full h-full flex-col gap-4 bg-black/70 backdrop-blur-md text-white">

@@ -35,6 +35,8 @@ export function getAttackCounts(logItems: LogType[]): Map<string, Map<string, nu
   const counts = new Map<string, Map<string, number>>();
 
   for (const log of logItems) {
+    if (!log.target) continue; // Nobody was hit
+
     // Only attacks count, Heal and Shield do not make you a rival
     if ((log.actionCard.effect ?? ActionEffect.Damage) !== ActionEffect.Damage) continue;
 

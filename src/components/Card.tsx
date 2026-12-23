@@ -1,5 +1,5 @@
 import { GamePhase, Owner } from "../App";
-import { ActionEffect, CardKind, type CardType } from "../types/CardType";
+import { ActionEffect, CardKind, type CardType, MovementMode } from "../types/CardType";
 
 export function Card({
   card,
@@ -20,9 +20,9 @@ export function Card({
 }) {
   // Phases in which a card of the game stacks is (being) selected
   const isSelectionPhase =
-    gamePhase === GamePhase.Drawing ||
-    gamePhase === GamePhase.AiAction ||
-    gamePhase === GamePhase.PlayerAction;
+    gamePhase !== GamePhase.Planning &&
+    gamePhase !== GamePhase.Picking &&
+    gamePhase !== GamePhase.Revealing;
 
   // During the slot machine the selection moves fast, so the transitions must be fast too
   const isSpinning = gamePhase === GamePhase.Drawing;
@@ -44,6 +44,16 @@ export function Card({
           ? { text: `-${card.hp} HP`, className: "bg-red-600" }
           : null
       : null;
+
+  // How far a Movement Card moves or an Action Card reaches
+  const distanceLabel =
+    card.type === CardKind.Movement
+      ? card.mode === MovementMode.Teleport
+        ? "Anywhere"
+        : `${card.steps} steps`
+      : card.type === CardKind.Action
+        ? `Range ${card.range}`
+        : null;
 
   const faceClasses = `
     flex flex-col justify-center items-center rounded-lg overflow-hidden absolute inset-0
@@ -87,6 +97,9 @@ export function Card({
             <span className={`mt-1 rounded-full px-2 py-0.5 text-[10px] leading-tight whitespace-nowrap text-white ${hpLabel.className}`}>
               {hpLabel.text}
             </span>
+          )}
+          {card.visible && distanceLabel && (
+            <span className="mt-1 text-[10px] leading-tight whitespace-nowrap">{distanceLabel}</span>
           )}
         </span>
       </span>

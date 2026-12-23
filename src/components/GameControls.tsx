@@ -25,6 +25,7 @@ export function GameControls({ gamePhase, onPlanning, onPicking, onResetRound }:
         </button>
       );
 
+    case GamePhase.AiMove:
     case GamePhase.AiAction:
       return (
         <button type="button" disabled={true} className="p-4 border-2 opacity-50">
@@ -32,10 +33,24 @@ export function GameControls({ gamePhase, onPlanning, onPicking, onResetRound }:
         </button>
       );
 
+    case GamePhase.PlayerMove:
+      return (
+        <button type="button" disabled={true} className="p-4 border-2 opacity-50">
+          Choose where to move
+        </button>
+      );
+
+    case GamePhase.Moving:
+      return (
+        <button type="button" disabled={true} className="p-4 border-2 opacity-50">
+          Moving…
+        </button>
+      );
+
     case GamePhase.PlayerAction:
       return (
         <button type="button" disabled={true} className="p-4 border-2 opacity-50">
-          Select player to attack
+          Choose your target
         </button>
       );
 

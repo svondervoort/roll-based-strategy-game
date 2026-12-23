@@ -2,6 +2,8 @@ import type { LogType } from "../types/LogType";
 
 import { timeFormatter } from "../helpers/Helpers";
 
+const noTargetColor = "oklch(86.9% 0.022 252.894)";
+
 export function LogList({ items }: { items: LogType[] }) {
   return (
     <div className="flex flex-col shrink min-h-0">
@@ -32,11 +34,11 @@ export function LogList({ items }: { items: LogType[] }) {
                   <strong className="text-xs">{item.attacker.name}</strong>
                 </div>
               </div>
-              {/* <div className="grow-1 w-1/2">{ item.movementCard.icon} { item.movementCard.name }</div> */}
               <div
                 className="h-9 flex gap-1 items-center w-1/2 justify-center border-y-2 px-2 grow"
                 style={{ borderColor: item.attacker.color }}
               >
+                <span title={item.movementCard.name}>{item.movementCard.icon}</span>
                 {item.actionCard.icon}{" "}
                 <span className="text-xs">{item.actionCard.name}</span>
                 {item.blocked && <span className="text-xs">(🛡️ blocked)</span>}
@@ -44,19 +46,21 @@ export function LogList({ items }: { items: LogType[] }) {
               <div
                 className="h-9 flex shrink-0 border-y-2 border-e-2"
                 style={{
-                  borderColor: item.target.color,
+                  borderColor: item.target?.color ?? noTargetColor,
                 }}
               >
                 <div
                   className="grow flex gap-1 items-center justify-center shrink-0 ps-4 pe-2"
                   style={{
-                    backgroundColor: item.target.color,
+                    backgroundColor: item.target?.color ?? noTargetColor,
                     clipPath:
                       "polygon(0 0, 100% 0, 100% 100%, 0 100%, 8px 50%)",
                   }}
                 >
-                  {item.target.icon}{" "}
-                  <strong className="text-xs">{item.target.name}</strong>
+                  {item.target?.icon ?? "💨"}{" "}
+                  <strong className="text-xs">
+                    {item.target?.name ?? (item.skipped ? "Skipped" : "Missed")}
+                  </strong>
                 </div>
               </div>
             </div>
